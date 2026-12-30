@@ -5,11 +5,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.jenkinskg.sidekicksurvey.v9'
+        applicationId 'com.jenkinskg.sidekicksurvey.v10'
         minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '0.9-stop-go-5-second'
+        versionCode 10
+        versionName '0.10-connected-ap-identity-log'
     }
 
     buildTypes {

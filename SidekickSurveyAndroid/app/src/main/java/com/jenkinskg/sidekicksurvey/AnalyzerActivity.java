@@ -68,6 +68,60 @@ public class AnalyzerActivity extends Activity {
     private String selectedBssid="AUTO";
     private long lastFresh=0;
     private String scanNote="No scan yet";
+    private ArrayList<InventoryStore.Entry> importedAps=new ArrayList<>();
+    private final java.util.HashMap<String,InventoryStore.Entry> inventoryIndex=new java.util.HashMap<>();
+    private final ArrayList<ConnectionEvent> connectionEvents=new ArrayList<>();
+    private String lastConnectedBssid="";
+    private static final class ConnectionEvent {
+        long time; String ssid,bssid,apName,apIp; int rssi,frequency;
+        ConnectionEvent(long t,String s,String b,String n,String ip,int r,int f){
+            time=t;ssid=s;bssid=b;apName=n;apIp=ip;rssi=r;frequency=f;
+        }
+    }
+    private final Runnable connectionTicker=new Runnable(){
+        @Override public void run(){
+            if(isFinishing()||isDestroyed())return;
+            recordConnectionChange();
+            render();
+            handler.postDelayed(this,500L);
+        }
+    };
+    private void rebuildInventoryIndex(){
+        inventoryIndex.clear();
+        for(InventoryStore.Entry ap:importedAps){
+            inventoryIndex.put(ap.mac,ap);
+            for(String bssid:ap.bssids)inventoryIndex.put(bssid,ap);
+        }
+    }
+    private InventoryStore.Entry matchedAp(String bssid){
+        return InventoryStore.lookup(importedAps,bssid);
+    }
+    private String cleanSsid(String value){
+        if(value==null)return "";
+        if(value.length()>1&&value.startsWith("\"")&&value.endsWith("\""))
+            return value.substring(1,value.length()-1);
+        return value;
+    }
+    private boolean validBssid(String value){
+        String n=InventoryStore.normalizeMac(value);
+        return !n.isEmpty()&&!n.equals("02:00:00:00:00:00");
+    }
+    private void recordConnectionChange(){
+        if(wifi==null||!hasPermission())return;
+        try{
+            WifiInfo info=wifi.getConnectionInfo();
+            if(info==null)return;
+            String bssid=InventoryStore.normalizeMac(info.getBSSID());
+            if(!validBssid(bssid))return;
+            if(bssid.equalsIgnoreCase(lastConnectedBssid))return;
+            String ssid=cleanSsid(info.getSSID());
+            InventoryStore.Entry ap=matchedAp(bssid);
+            connectionEvents.add(new ConnectionEvent(System.currentTimeMillis(),ssid,bssid,
+                ap==null?"":ap.displayName(),ap==null?"":ap.ip,info.getRssi(),info.getFrequency()));
+            while(connectionEvents.size()>1000)connectionEvents.remove(0);
+            lastConnectedBssid=bssid;
+        }catch(SecurityException ignored){}
+    }
 
     private static class Ap {
         String ssid,bssid,capabilities;
@@ -171,6 +225,8 @@ public class AnalyzerActivity extends Activity {
         buttons.addView(autoButton,new LinearLayout.LayoutParams(0,dp(48),1));
         buttons.addView(button("Save CSV",v->saveCsv()),new LinearLayout.LayoutParams(0,dp(48),1));
         root.addView(buttons);
+        root.addView(button("AP Inventory  •  Import / edit device, wireless MAC and IP list",
+            v->startActivity(new Intent(this,InventoryActivity.class))),new LinearLayout.LayoutParams(-1,dp(42)));
 
         LinearLayout selectors=new LinearLayout(this);
         selectors.setOrientation(LinearLayout.HORIZONTAL);
@@ -212,6 +268,8 @@ public class AnalyzerActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        importedAps=InventoryStore.load(this);
+        rebuildInventoryIndex();
         if(!registered){
             IntentFilter filter=new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
             if(Build.VERSION.SDK_INT>=33)registerReceiver(scanReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
@@ -219,9 +277,13 @@ public class AnalyzerActivity extends Activity {
             registered=true;
         }
         if(hasPermission())readResults("Existing Wi-Fi results (may be cached)",false);
+        recordConnectionChange();
+        handler.removeCallbacks(connectionTicker);
+        handler.post(connectionTicker);
         if(auto){handler.removeCallbacks(autoScan);handler.postDelayed(autoScan,40000L);}
     }
     @Override protected void onPause(){
+        handler.removeCallbacks(connectionTicker);
         handler.removeCallbacks(autoScan);
         if(registered){unregisterReceiver(scanReceiver);registered=false;}
         super.onPause();
@@ -310,10 +372,15 @@ public class AnalyzerActivity extends Activity {
             int ip=info.getIpAddress();
             String addr=String.format(Locale.US,"%d.%d.%d.%d",
                 ip&255,(ip>>>8)&255,(ip>>>16)&255,(ip>>>24)&255);
-            String ssid=info.getSSID();
-            if(ssid==null||ssid.equals("<unknown ssid>"))ssid="unknown";
-            return "Connected: "+ssid+"  |  IP: "+addr+"  |  "+info.getRssi()+" dBm";
-        }catch(Exception e){return "";}
+            String ssid=cleanSsid(info.getSSID());
+            if(ssid.isEmpty()||ssid.equals("<unknown ssid>"))ssid="unknown";
+            String bssid=InventoryStore.normalizeMac(info.getBSSID());
+            InventoryStore.Entry ap=matchedAp(bssid);
+            String identity=ap==null?"AP name: not matched":
+                "AP: "+ap.displayName()+"  |  AP IP: "+(ap.ip.isEmpty()?"unknown":ap.ip);
+            return "CONNECTED AP: "+identity+"\nSSID: "+ssid+"  |  BSSID: "+(bssid.isEmpty()?"unavailable":bssid)+
+                "\nTablet IP: "+addr+"  |  Signal: "+info.getRssi()+" dBm  |  "+info.getFrequency()+" MHz";
+        }catch(Exception e){return "Connected AP details unavailable: "+e.getMessage();}
     }
     private String stamp(){
         if(lastFresh==0)return "No confirmed fresh scan";
@@ -335,6 +402,7 @@ public class AnalyzerActivity extends Activity {
             help.setText("Touch an AP for details. Observations come from the phone's latest scan.");
             if(selected.isEmpty())content.addView(label("No APs in this band. Tap Scan, check location permission and device capabilities.",13));
             for(Ap a:selected)addAccessPoint(a);
+            renderConnectionLog();
         } else if(mode==MODE_CHANNELS){
             help.setText("AP counts by primary channel — NOT airtime utilization or spectrum interference.");
             content.addView(label("Each bar counts beaconing access points seen on that channel. A larger bar does not necessarily mean high traffic.",13));
@@ -361,6 +429,21 @@ public class AnalyzerActivity extends Activity {
         if(selectedBssid.equals("AUTO"))return list.get(0);
         for(Ap a:list)if(selectedBssid.equals(a.bssid))return a;
         return null;
+    }
+    private void renderConnectionLog(){
+        content.addView(label("CONNECTED AP CHANGE LOG  •  "+connectionEvents.size()+" events",15));
+        if(connectionEvents.isEmpty()){
+            content.addView(label("No connection events recorded yet. The analyzer checks the connected BSSID every 0.5 seconds.",12));
+            return;
+        }
+        int start=Math.max(0,connectionEvents.size()-12);
+        for(int i=connectionEvents.size()-1;i>=start;i--){
+            ConnectionEvent e=connectionEvents.get(i);
+            String name=e.apName.isEmpty()?"Unmatched AP":e.apName;
+            String ip=e.apIp.isEmpty()?"IP unknown":e.apIp;
+            content.addView(label(new SimpleDateFormat("HH:mm:ss",Locale.US).format(new Date(e.time))+
+                "  •  "+name+"  •  "+ip+"\n"+e.ssid+"  |  "+e.bssid+"  |  "+e.rssi+" dBm  |  "+e.frequency+" MHz",12));
+        }
     }
     private void addAccessPoint(Ap a){
         String band=a.band()==1?"2.4":a.band()==2?"5":"6";
@@ -416,8 +499,8 @@ public class AnalyzerActivity extends Activity {
         addHealth("What requires the Sidekick 2","Spectrum sweeps, noise floor, non-Wi-Fi interferers, RF utilization, calibrated surveys, and packet capture need supported external hardware/software interfaces.");
     }
     private void saveCsv(){
-        if(aps.isEmpty()){
-            Toast.makeText(this,"Run a scan before saving.",Toast.LENGTH_SHORT).show();return;
+        if(aps.isEmpty()&&connectionEvents.isEmpty()){
+            Toast.makeText(this,"Run a scan or connect to Wi-Fi before saving.",Toast.LENGTH_SHORT).show();return;
         }
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/csv");
@@ -429,21 +512,37 @@ public class AnalyzerActivity extends Activity {
         super.onActivityResult(request,result,data);
         if(request!=SAVE_CSV_REQUEST||result!=RESULT_OK||data==null||data.getData()==null)return;
         try{
-            StringBuilder b=new StringBuilder("scan_time,ssid,bssid,rssi_dbm,frequency_mhz,channel,band,channel_width_mhz,security,wifi_standard,capabilities,source\n");
+            StringBuilder b=new StringBuilder("record_type,time,ssid,bssid,rssi_dbm,frequency_mhz,channel,band,channel_width_mhz,security,wifi_standard,capabilities,ap_name,ap_ip,source\n");
             String time=new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.US).format(new Date());
             for(Ap a:filtered()){
-                b.append(csv(time)).append(',').append(csv(a.ssid)).append(',').append(csv(a.bssid)).append(',')
+                InventoryStore.Entry mapped=matchedAp(a.bssid);
+                b.append(csv("SCAN_AP")).append(',').append(csv(time)).append(',')
+                 .append(csv(a.ssid)).append(',').append(csv(a.bssid)).append(',')
                  .append(a.dbm).append(',').append(a.frequency).append(',').append(a.channel()).append(',')
                  .append(csv(a.band()==1?"2.4 GHz":a.band()==2?"5 GHz":"6 GHz")).append(',')
                  .append(csv(a.widthText())).append(',').append(csv(a.security())).append(',')
                  .append(csv(a.standardText())).append(',').append(csv(a.capabilities)).append(',')
-                 .append(csv("Android phone Wi-Fi")).append('\n');
+                 .append(csv(mapped==null?"":mapped.displayName())).append(',')
+                 .append(csv(mapped==null?"":mapped.ip)).append(',')
+                 .append(csv("Android Wi-Fi scan")).append('\n');
+            }
+            for(ConnectionEvent e:connectionEvents){
+                int channel=e.frequency>=5925?(e.frequency-5950)/5:e.frequency>=5000?(e.frequency-5000)/5:
+                    e.frequency==2484?14:e.frequency>=2412?(e.frequency-2407)/5:0;
+                b.append(csv("CONNECTION_EVENT")).append(',')
+                 .append(csv(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.US).format(new Date(e.time)))).append(',')
+                 .append(csv(e.ssid)).append(',').append(csv(e.bssid)).append(',')
+                 .append(e.rssi).append(',').append(e.frequency).append(',').append(channel).append(',')
+                 .append(csv(e.frequency>=5925?"6 GHz":e.frequency>=5000?"5 GHz":"2.4 GHz")).append(',')
+                 .append(csv("")).append(',').append(csv("")).append(',').append(csv("")).append(',')
+                 .append(csv(e.apName)).append(',').append(csv(e.apIp))
+                 .append(',').append(csv("Connected BSSID changed")).append('\n');
             }
             try(OutputStream out=getContentResolver().openOutputStream(data.getData())){
                 if(out==null)throw new Exception("Cannot open output");
                 out.write(b.toString().getBytes(StandardCharsets.UTF_8));
             }
-            Toast.makeText(this,"Wi-Fi scan CSV saved",Toast.LENGTH_LONG).show();
+            Toast.makeText(this,"Analyzer CSV saved: AP scans + "+connectionEvents.size()+" connection events",Toast.LENGTH_LONG).show();
         }catch(Exception e){scanNote="CSV save failed: "+e.getMessage();render();}
     }
 

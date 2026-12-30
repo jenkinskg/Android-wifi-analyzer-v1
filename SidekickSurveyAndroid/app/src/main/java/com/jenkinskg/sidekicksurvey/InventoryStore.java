@@ -23,10 +23,10 @@ public final class InventoryStore {
     private static final Pattern MAC=Pattern.compile("(?i)(?<![a-f0-9])(?:(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}|(?:[a-f0-9]{4}\\.){2}[a-f0-9]{4}|[a-f0-9]{12})(?![a-f0-9])");
     private static final Pattern IPV4=Pattern.compile("(?<![0-9])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?![0-9])");
     public static final class Entry {
-        public String mac="",ip="",name="";
+        public String mac="",lanMac="",ip="",name="";
         public final ArrayList<String> bssids=new ArrayList<>();
         public String displayName(){return name.isEmpty()?"AP "+mac:name;}
-        public String displayLine(){return displayName()+"\nIP "+(ip.isEmpty()?"unknown":ip)+"  •  Wired MAC "+mac+(bssids.isEmpty()?"":"\nBSSIDs: "+String.join(", ",bssids));}
+        public String displayLine(){return displayName()+"\nIP "+(ip.isEmpty()?"unknown":ip)+"  •  Wireless MAC "+mac+"\nLAN MAC "+(lanMac.isEmpty()?"unknown":lanMac)+(bssids.isEmpty()?"":"\nBSSIDs: "+String.join(", ",bssids));}
     }
     public static String normalizeMac(String value){
         if(value==null)return "";
@@ -34,6 +34,12 @@ public final class InventoryStore {
         if(chars.length()!=12)return "";
         return chars.substring(0,2)+":"+chars.substring(2,4)+":"+chars.substring(4,6)+":"+
             chars.substring(6,8)+":"+chars.substring(8,10)+":"+chars.substring(10,12);
+    }
+    private static String unquote(String value){
+        if(value==null)return "";
+        String v=value.trim();
+        if(v.length()>=2 && v.charAt(0)==34 && v.charAt(v.length()-1)==34)return v.substring(1,v.length()-1).trim();
+        return v;
     }
     public static boolean validIp(String value){
         String[] p=value.split("\\.");
@@ -48,6 +54,23 @@ public final class InventoryStore {
         for(String line:text.replace("\uFEFF","").split("\\R")){
             line=line.trim();
             if(line.isEmpty()||line.startsWith("#")||line.startsWith("//"))continue;
+            String[] columns=line.split("[,\\t;]", -1);
+            if(columns.length>=4){
+                String first=unquote(columns[0]);
+                if(first.equalsIgnoreCase("Name") && unquote(columns[1]).equalsIgnoreCase("ip"))continue;
+                String name=unquote(columns[0]);
+                String ip=unquote(columns[1]);
+                String wireless=normalizeMac(unquote(columns[2]));
+                String lan=normalizeMac(unquote(columns[3]));
+                if(!wireless.isEmpty()){
+                    Entry e=entries.get(wireless);
+                    if(e==null){e=new Entry();e.mac=wireless;entries.put(wireless,e);}
+                    if(!name.isEmpty())e.name=name;
+                    if(validIp(ip))e.ip=ip;
+                    if(!lan.isEmpty())e.lanMac=lan;
+                }
+                continue;
+            }
             Matcher mm=MAC.matcher(line);
             ArrayList<String> macs=new ArrayList<>();
             while(mm.find()){
@@ -87,7 +110,7 @@ public final class InventoryStore {
                 JSONObject x=list.getJSONObject(i);
                 Entry e=new Entry();e.mac=normalizeMac(x.optString("mac"));
                 if(e.mac.isEmpty())continue;
-                e.name=x.optString("name");e.ip=x.optString("ip");
+                e.name=x.optString("name");e.ip=x.optString("ip");e.lanMac=normalizeMac(x.optString("lanMac"));
                 JSONArray bs=x.optJSONArray("bssids");
                 if(bs!=null)for(int j=0;j<bs.length();j++){
                     String b=normalizeMac(bs.optString(j));
@@ -102,7 +125,7 @@ public final class InventoryStore {
         JSONArray arr=new JSONArray();
         for(Entry e:list){
             JSONObject x=new JSONObject();
-            x.put("mac",e.mac);x.put("name",e.name);x.put("ip",e.ip);
+            x.put("mac",e.mac);x.put("name",e.name);x.put("ip",e.ip);x.put("lanMac",e.lanMac);
             JSONArray b=new JSONArray();for(String id:e.bssids)b.put(id);
             x.put("bssids",b);arr.put(x);
         }

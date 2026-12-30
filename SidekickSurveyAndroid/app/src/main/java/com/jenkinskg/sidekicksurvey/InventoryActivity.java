@@ -45,7 +45,7 @@ public class InventoryActivity extends Activity {
         title.setText("Aruba AP Inventory  •  v0.8");title.setTextSize(21);title.setPadding(dp(12),dp(10),dp(12),dp(8));
         layout.addView(title);
         TextView info=new TextView(this);
-        info.setText("Import AP name, wired MAC and IP from a TXT/CSV. Tap an AP to link an observed Wi-Fi BSSID. No guessed MAC-to-BSSID matches.");
+        info.setText("Import Name,ip,WIFImac,LANmac from TXT/CSV. The wireless MAC is matched to the connected BSSID; the LAN MAC is kept for reference.");
         info.setPadding(dp(10),dp(7),dp(10),dp(7));layout.addView(info);
         LinearLayout buttons=new LinearLayout(this);buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.addView(button("Import TXT/CSV",v->pick()),new LinearLayout.LayoutParams(0,dp(50),1));
@@ -118,8 +118,8 @@ public class InventoryActivity extends Activity {
         try(InputStream in=getContentResolver().openInputStream(data.getData())){
             ArrayList<InventoryStore.Entry> imported=InventoryStore.parse(InventoryStore.readText(in,2_000_000));
             if(imported.isEmpty()){
-                new AlertDialog.Builder(this).setTitle("No MAC addresses found")
-                    .setMessage("Expected name, IP and MAC in CSV or TXT, such as:\nAP-102,10.10.1.20,AA:BB:CC:DD:EE:FF")
+                new AlertDialog.Builder(this).setTitle("No wireless MAC addresses found")
+                    .setMessage("Expected columns: Name,ip,WIFImac,LANmac\nAP-102,10.10.1.20,AA:BB:CC:DD:EE:FF,11:22:33:44:55:66")
                     .setPositiveButton("OK",null).show();
                 return;
             }
@@ -157,7 +157,7 @@ public class InventoryActivity extends Activity {
             rows[i]=e.displayLine();
         }
         summary.setText(entries.isEmpty()
-            ?"Imported AP list is empty. Tap Import TXT/CSV to load your device,ip,mac file."
+            ?"Imported AP list is empty. Import a Name,ip,WIFImac,LANmac file."
             :entries.size()+" imported APs  •  "+links+" BSSID links\nTap an AP to link a BSSID or remove one device.");
         clearListButton.setEnabled(!entries.isEmpty());
         list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,rows));

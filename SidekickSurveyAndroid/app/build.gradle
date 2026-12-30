@@ -5,11 +5,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.jenkinskg.sidekicksurvey.v10'
+        applicationId 'com.jenkinskg.sidekicksurvey.v11'
         minSdk 26
         targetSdk 35
-        versionCode 10
-        versionName '0.10-connected-ap-identity-log'
+        versionCode 11
+        versionName '0.11-wireless-lan-mac-inventory'
     }
 
     buildTypes {

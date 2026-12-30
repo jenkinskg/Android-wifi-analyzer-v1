@@ -81,8 +81,9 @@ public class AnalyzerActivity extends Activity {
     private final Runnable connectionTicker=new Runnable(){
         @Override public void run(){
             if(isFinishing()||isDestroyed())return;
-            recordConnectionChange();
-            render();
+            boolean changed=recordConnectionChange();
+            if(changed)render();
+            else if(metrics!=null)metrics.setText(visibleCountText()+"\n"+connectedInfo());
             handler.postDelayed(this,500L);
         }
     };
@@ -106,21 +107,21 @@ public class AnalyzerActivity extends Activity {
         String n=InventoryStore.normalizeMac(value);
         return !n.isEmpty()&&!n.equals("02:00:00:00:00:00");
     }
-    private void recordConnectionChange(){
-        if(wifi==null||!hasPermission())return;
+    private boolean recordConnectionChange(){
+        if(wifi==null||!hasPermission())return false;
         try{
             WifiInfo info=wifi.getConnectionInfo();
-            if(info==null)return;
+            if(info==null)return false;
             String bssid=InventoryStore.normalizeMac(info.getBSSID());
-            if(!validBssid(bssid))return;
-            if(bssid.equalsIgnoreCase(lastConnectedBssid))return;
+            if(!validBssid(bssid)||bssid.equalsIgnoreCase(lastConnectedBssid))return false;
             String ssid=cleanSsid(info.getSSID());
             InventoryStore.Entry ap=matchedAp(bssid);
             connectionEvents.add(new ConnectionEvent(System.currentTimeMillis(),ssid,bssid,
                 ap==null?"":ap.displayName(),ap==null?"":ap.ip,info.getRssi(),info.getFrequency()));
             while(connectionEvents.size()>1000)connectionEvents.remove(0);
             lastConnectedBssid=bssid;
-        }catch(SecurityException ignored){}
+            return true;
+        }catch(SecurityException ignored){return false;}
     }
 
     private static class Ap {
@@ -278,6 +279,7 @@ public class AnalyzerActivity extends Activity {
         }
         if(hasPermission())readResults("Existing Wi-Fi results (may be cached)",false);
         recordConnectionChange();
+        render();
         handler.removeCallbacks(connectionTicker);
         handler.post(connectionTicker);
         if(auto){handler.removeCallbacks(autoScan);handler.postDelayed(autoScan,40000L);}
@@ -386,13 +388,17 @@ public class AnalyzerActivity extends Activity {
         if(lastFresh==0)return "No confirmed fresh scan";
         return "Fresh scan at "+new SimpleDateFormat("HH:mm:ss",Locale.US).format(new Date(lastFresh));
     }
-    private void render(){
-        if(content==null)return;
+    private String visibleCountText(){
         List<Ap> selected=filtered();
         int p24=0,p5=0,p6=0;
         for(Ap a:selected){if(a.band()==1)p24++;else if(a.band()==2)p5++;else p6++;}
+        return selected.size()+" visible APs  •  2.4: "+p24+"  5: "+p5+"  6: "+p6;
+    }
+    private void render(){
+        if(content==null)return;
+        List<Ap> selected=filtered();
         status.setText(scanNote+"  |  "+stamp());
-        metrics.setText(selected.size()+" visible APs  •  2.4: "+p24+"  5: "+p5+"  6: "+p6+"\n"+connectedInfo());
+        metrics.setText(visibleCountText()+"\n"+connectedInfo());
         boolean showGraph=(mode==MODE_CHANNELS||mode==MODE_SIGNAL);
         graph.setVisibility(showGraph?View.VISIBLE:View.GONE);
         targetSpinner.setVisibility(mode==MODE_SIGNAL?View.VISIBLE:View.GONE);
